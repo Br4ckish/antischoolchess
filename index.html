@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Password Chess</title>
+<style>
+:root{--bg:#1e272b;--panel:#283439;--ink:#eef1ec;--mute:#93a39f;--light:#cfd8c6;--dark:#6c8777;--acc:#e3a94b;--bad:#d9604c}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;justify-content:center;padding:24px 12px}
+main{width:min(92vw,560px)}
+h1{font:italic 600 2rem Georgia,serif;margin:0 0 4px}
+p.sub{margin:0 0 20px;color:var(--mute)}
+.panel{background:var(--panel);border-radius:10px;padding:18px}
+label{display:block;margin-bottom:6px;color:var(--mute);font-size:.9rem}
+input{width:100%;padding:11px 12px;border-radius:6px;border:1px solid #44565c;background:#1b2327;color:var(--ink);font-size:1rem}
+input:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+button{padding:10px 16px;border-radius:6px;border:0;background:var(--acc);color:#2a1d05;font-weight:600;font-size:.95rem;cursor:pointer}
+button.alt{background:#3a4a50;color:var(--ink)}
+#msg{margin-top:14px;color:var(--mute);min-height:1.5em}
+#msg.err{color:var(--bad)}
+.bar{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+#status{font-weight:600}
+#who{color:var(--mute);font-size:.9rem}
+.wrap{position:relative;--s:min(92vw,560px)}
+#board{width:var(--s);height:var(--s);display:grid;grid-template-columns:repeat(8,1fr);border-radius:6px;overflow:hidden;box-shadow:0 8px 30px #0006;user-select:none}
+.sq{display:flex;align-items:center;justify-content:center;position:relative;cursor:pointer;font-size:calc(var(--s)/8*.78);line-height:1}
+.l{background:var(--light)}.d{background:var(--dark)}
+.last::before{content:"";position:absolute;inset:0;background:#e3a94b66}
+.sel::before{content:"";position:absolute;inset:0;background:#e3a94bb0}
+.chk::before{content:"";position:absolute;inset:0;background:radial-gradient(#d9604ccc 30%,transparent 75%)}
+.tgt::after{content:"";position:absolute;width:26%;height:26%;border-radius:50%;background:#1e272b55}
+.cap::after{content:"";position:absolute;inset:6%;border-radius:50%;border:calc(var(--s)/80) solid #1e272b66}
+.sq span{position:relative;z-index:1;font-family:"Segoe UI Symbol","Noto Sans Symbols 2","Apple Symbols",serif}
+.pw{color:#fffdf5;text-shadow:0 0 2px #000,0 0 2px #000,0 1px 3px #0008}
+.pb{color:#161a1c;text-shadow:0 0 1px #fff8}
+#promo{position:absolute;inset:0;background:#1e272bdd;display:flex;align-items:center;justify-content:center;gap:10px;border-radius:6px;z-index:5}
+#promo[hidden]{display:none}
+#promo button{font-size:2.4rem;padding:6px 16px;background:var(--light);color:#161a1c}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Password chess</h1>
+  <p class="sub">Play a friend directly in the browser. Both of you enter the same password.</p>
+
+  <section id="lobby" class="panel">
+    <label for="pw">Shared password (6+ characters)</label>
+    <input id="pw" type="text" autocomplete="off" spellcheck="false">
+    <div class="row">
+      <button id="hostBtn">Host game (White)</button>
+      <button id="joinBtn" class="alt">Join game (Black)</button>
+    </div>
+    <div id="msg"></div>
+  </section>
+
+  <section id="game" hidden>
+    <div class="bar"><span id="status"></span><span id="who"></span></div>
+    <div class="wrap">
+      <div id="board"></div>
+      <div id="promo" hidden></div>
+    </div>
+    <div class="row">
+      <button id="resignBtn" class="alt">Resign</button>
+      <button id="newBtn" class="alt">Rematch</button>
+      <button id="leaveBtn" class="alt">Leave</button>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const GL='♚♛♜♝♞♟', PT={k:0,q:1,r:2,b:3,n:4,p:5};
+const N=[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+const K8=[[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+const DG=[[-1,-1],[-1,1],[1,-1],[1,1]], OR=[[-1,0],[1,0],[0,-1],[0,1]];
+const on=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+const isW=p=>p===p.toUpperCase();
+
+/* ---------- chess rules ---------- */
+function init(){
+  const b=[];
+  for(const ch of 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'){
+    if(ch==='/')continue;
+    if(/\d/.test(ch))for(let i=0;i<+ch;i++)b.push('');else b.push(ch);
+  }
+  return {b,t:'w',c:'KQkq',ep:-1};
+}
+function attacked(b,s,by){
+  const r=s>>3,c=s&7,w=by==='w';
+  const pr=w?r+1:r-1;
+  for(const dc of[-1,1])if(on(pr,c+dc)&&b[pr*8+c+dc]===(w?'P':'p'))return true;
+  for(const[dr,dc]of N)if(on(r+dr,c+dc)&&b[(r+dr)*8+c+dc]===(w?'N':'n'))return true;
+  for(const[dr,dc]of K8)if(on(r+dr,c+dc)&&b[(r+dr)*8+c+dc]===(w?'K':'k'))return true;
+  for(const[set,types]of[[DG,'bq'],[OR,'rq']])for(const[dr,dc]of set){
+    let rr=r+dr,cc=c+dc;
+    while(on(rr,cc)){
+      const p=b[rr*8+cc];
+      if(p){ if(isW(p)===w&&types.includes(p.toLowerCase()))return true; break; }
+      rr+=dr;cc+=dc;
+    }
+  }
+  return false;
+}
+function pseudo(st,s){
+  const b=st.b,p=b[s]; if(!p)return[];
+  const w=isW(p),t=p.toLowerCase(),r=s>>3,c=s&7,out=[];
+  const add=(to,x)=>out.push({from:s,to,...x});
+  const foe=q=>q&&isW(q)!==w;
+  if(t==='p'){
+    const d=w?-1:1,sr=w?6:1,pr=w?0:7,f=s+d*8;
+    if(on(r+d,c)&&!b[f]){
+      add(f,{promo:r+d===pr});
+      if(r===sr&&!b[f+d*8])add(f+d*8,{dbl:1});
+    }
+    for(const dc of[-1,1]){
+      if(!on(r+d,c+dc))continue;
+      const to=(r+d)*8+c+dc;
+      if(foe(b[to]))add(to,{promo:r+d===pr});
+      else if(to===st.ep)add(to,{ep:1});
+    }
+  }else if(t==='n'||t==='k'){
+    for(const[dr,dc]of t==='n'?N:K8){
+      if(!on(r+dr,c+dc))continue;
+      const to=(r+dr)*8+c+dc,q=b[to];
+      if(!q||foe(q))add(to,{});
+    }
+    if(t==='k'){
+      const row=w?56:0,en=w?'b':'w',R=w?'R':'r';
+      if(s===row+4&&!attacked(b,s,en)){
+        if(st.c.includes(w?'K':'k')&&!b[row+5]&&!b[row+6]&&b[row+7]===R&&!attacked(b,row+5,en)&&!attacked(b,row+6,en))add(row+6,{castle:1});
+        if(st.c.includes(w?'Q':'q')&&!b[row+3]&&!b[row+2]&&!b[row+1]&&b[row]===R&&!attacked(b,row+3,en)&&!attacked(b,row+2,en))add(row+2,{castle:-1});
+      }
+    }
+  }else{
+    const dirs=t==='b'?DG:t==='r'?OR:[...DG,...OR];
+    for(const[dr,dc]of dirs){
+      let rr=r+dr,cc=c+dc;
+      while(on(rr,cc)){
+        const to=rr*8+cc,q=b[to];
+        if(!q)add(to,{});
+        else{ if(foe(q))add(to,{}); break; }
+        rr+=dr;cc+=dc;
+      }
+    }
+  }
+  return out;
+}
+function apply(st,m,pp='q'){
+  const b=st.b.slice(),w=st.t==='w';
+  let p=b[m.from]; b[m.from]='';
+  if(m.promo)p=w?pp.toUpperCase():pp;
+  b[m.to]=p;
+  if(m.ep)b[m.to+(w?8:-8)]='';
+  if(m.castle===1){b[m.to-1]=b[m.to+1];b[m.to+1]='';}
+  if(m.castle===-1){b[m.to+1]=b[m.to-2];b[m.to-2]='';}
+  let c=st.c;
+  for(const[sq,f]of[[60,'KQ'],[63,'K'],[56,'Q'],[4,'kq'],[7,'k'],[0,'q']])
+    if(m.from===sq||m.to===sq)for(const x of f)c=c.replace(x,'');
+  return {b,t:w?'b':'w',c,ep:m.dbl?(m.from+m.to)/2:-1};
+}
+const kingSq=(b,t)=>b.indexOf(t==='w'?'K':'k');
+const inCheck=(b,t)=>attacked(b,kingSq(b,t),t==='w'?'b':'w');
+function legal(st,s){
+  const p=st.b[s];
+  if(!p||isW(p)!==(st.t==='w'))return[];
+  return pseudo(st,s).filter(m=>!inCheck(apply(st,m).b,st.t));
+}
+function insufficient(b){
+  const x=b.filter(p=>p&&p.toLowerCase()!=='k');
+  return x.length===0||(x.length===1&&'bn'.includes(x[0].toLowerCase()));
+}
+
+/* ---------- game / UI state ---------- */
+let st,me,sel=-1,last=[],over=false,peer=null,conn=null;
+
+function render(){
+  const B=$('board'); B.innerHTML='';
+  const flip=me==='b',targets=sel>=0?legal(st,sel):[];
+  const chk=inCheck(st.b,st.t)?kingSq(st.b,st.t):-1;
+  for(let i=0;i<64;i++){
+    const s=flip?63-i:i,p=st.b[s],d=document.createElement('div');
+    d.className='sq '+(((s>>3)+(s&7))%2?'d':'l')+(s===sel?' sel':'')+(last.includes(s)?' last':'')+(s===chk?' chk':'');
+    if(targets.some(m=>m.to===s))d.classList.add(p?'cap':'tgt');
+    if(p){
+      const sp=document.createElement('span');
+      sp.className=isW(p)?'pw':'pb';
+      sp.textContent=GL[PT[p.toLowerCase()]]+'\uFE0E';
+      d.append(sp);
+    }
+    d.onclick=()=>click(s);
+    B.append(d);
+  }
+}
+function update(){
+  const any=st.b.some((_,s)=>legal(st,s).length),ck=inCheck(st.b,st.t);
+  let t;
+  if(!any){over=true;t=ck?`Checkmate: ${st.t==='w'?'Black':'White'} wins`:'Stalemate: draw';}
+  else if(insufficient(st.b)){over=true;t='Draw: not enough material';}
+  else t=(st.t===me?'Your move':'Opponent’s move')+(ck?' (check)':'');
+  $('status').textContent=t;
+}
+function click(s){
+  if(over||!conn||st.t!==me)return;
+  const ms=sel>=0?legal(st,sel).filter(x=>x.to===s):[];
+  if(ms.length){ ms[0].promo?askPromo(ms[0]):play(ms[0]); return; }
+  const p=st.b[s];
+  sel=(p&&isW(p)===(me==='w')&&s!==sel)?s:-1;
+  render();
+}
+function askPromo(m){
+  const P=$('promo'); P.innerHTML=''; P.hidden=false;
+  for(const k of'qrbn'){
+    const b=document.createElement('button');
+    b.textContent=GL[PT[k]]+'\uFE0E';
+    b.setAttribute('aria-label',{q:'Queen',r:'Rook',b:'Bishop',n:'Knight'}[k]);
+    b.onclick=()=>play(m,k);
+    P.append(b);
+  }
+}
+function play(m,pp='q',remote){
+  st=apply(st,m,pp); last=[m.from,m.to]; sel=-1; $('promo').hidden=true;
+  if(!remote)conn.send({t:'m',f:m.from,to:m.to,pp});
+  update(); render();
+}
+function start(color){
+  me=color; st=init(); sel=-1; last=[]; over=false;
+  $('lobby').hidden=true; $('game').hidden=false;
+  $('promo').hidden=true;
+  $('who').textContent='You play '+(color==='w'?'White':'Black');
+  update(); render();
+}
+function finish(text){ over=true; $('status').textContent=text; }
+
+/* ---------- networking ---------- */
+function msg(t,err){ const m=$('msg'); m.textContent=t; m.className=err?'err':''; }
+function cleanup(){
+  if(conn){try{conn.close()}catch{}} if(peer){try{peer.destroy()}catch{}}
+  conn=peer=null;
+}
+async function roomId(pw){
+  const data=new TextEncoder().encode('password-chess:'+pw);
+  let h;
+  try{
+    const x=await crypto.subtle.digest('SHA-256',data);
+    h=[...new Uint8Array(x)].map(v=>v.toString(16).padStart(2,'0')).join('');
+  }catch{
+    let a=5381; for(const ch of 'x'+pw)a=((a*33)^ch.charCodeAt(0))>>>0;
+    h=a.toString(16).padStart(8,'0').repeat(4);
+  }
+  return 'pchess-'+h.slice(0,32);
+}
+function wire(c,color){
+  const go=()=>{ msg(''); start(color); };
+  c.open?go():c.on('open',go);
+  c.on('data',onData);
+  c.on('close',()=>{ if(conn===c&&!over&&!$('game').hidden)finish('Opponent disconnected'); });
+}
+function onData(d){
+  if(!d||typeof d!=='object')return;
+  if(d.t==='m'&&!over&&st.t!==me){
+    const m=Number.isInteger(d.f)&&legal(st,d.f).find(x=>x.to===d.to);
+    if(m)play(m,'qrbn'.includes(d.pp)?d.pp:'q',true);
+  }else if(d.t==='resign'&&!over){ finish('Opponent resigned. You win'); }
+  else if(d.t==='new'){
+    if(confirm('Your opponent wants a rematch. Play again (colors swap)?')){
+      conn.send({t:'newok'}); start(me==='w'?'b':'w');
+    }
+  }else if(d.t==='newok'){ start(me==='w'?'b':'w'); }
+}
+async function begin(hosting){
+  const pw=$('pw').value.trim();
+  if(pw.length<6)return msg('Use a password of at least 6 characters.',true);
+  cleanup(); msg('Connecting…');
+  const id=await roomId(pw);
+  if(hosting){
+    peer=new Peer(id);
+    peer.on('open',()=>msg('Waiting for your opponent to join with the same password…'));
+    peer.on('connection',c=>{
+      if(conn&&conn.open){ c.on('open',()=>c.close()); return; }
+      conn=c; wire(c,'w');
+    });
+  }else{
+    peer=new Peer();
+    peer.on('open',()=>{
+      const c=peer.connect(id,{reliable:true}); conn=c; wire(c,'b');
+      setTimeout(()=>{ if(conn===c&&!c.open)msg('No response. Check the password and that the host is waiting.',true); },15000);
+    });
+  }
+  peer.on('error',e=>{
+    if(e.type==='unavailable-id')msg('That password is already in use for a room. Join it, or choose another.',true);
+    else if(e.type==='peer-unavailable')msg('No game found for that password. Make sure the host has started first.',true);
+    else msg('Connection problem: '+e.type,true);
+  });
+}
+$('hostBtn').onclick=()=>begin(true);
+$('joinBtn').onclick=()=>begin(false);
+$('pw').onkeydown=e=>{ if(e.key==='Enter')begin(false); };
+$('resignBtn').onclick=()=>{
+  if(over||!conn||!confirm('Resign this game?'))return;
+  conn.send({t:'resign'}); finish('You resigned');
+};
+$('newBtn').onclick=()=>{ if(conn&&conn.open){conn.send({t:'new'}); $('status').textContent='Rematch requested…';} };
+$('leaveBtn').onclick=()=>{
+  cleanup(); over=true; $('game').hidden=true; $('lobby').hidden=false; msg('');
+};
+</script>
+</body>
+</html>
